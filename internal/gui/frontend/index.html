@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClipShrink</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-overlay-card">
+      <div class="drop-icon">⬇</div>
+      <div class="drop-title">Drop clips or folders</div>
+      <div class="drop-sub">MP4, MKV, MOV, M4V</div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <header class="titlebar" id="titlebar">
+      <div class="titlebar-brand">
+        <svg class="brand-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="20" height="20" rx="5" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+          <path d="M8 7l4 4 4-4" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M8 17l4-4 4 4" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <line x1="7" y1="12" x2="17" y2="12" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name">ClipShrink</span>
+      </div>
+      <div class="titlebar-controls">
+        <button id="btn-win-min" class="win-btn" type="button" aria-label="Minimize">
+          <svg width="10" height="10" viewBox="0 0 10 10"><line x1="1" y1="5" x2="9" y2="5" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button id="btn-win-max" class="win-btn" type="button" aria-label="Maximize">
+          <svg width="10" height="10" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button id="btn-win-close" class="win-btn win-btn-close" type="button" aria-label="Close to tray">
+          <svg width="10" height="10" viewBox="0 0 10 10"><line x1="1.5" y1="1.5" x2="8.5" y2="8.5" stroke="currentColor" stroke-width="1.2"/><line x1="8.5" y1="1.5" x2="1.5" y2="8.5" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="app-body">
+    <main class="main-grid">
+      <!-- Left Panel (~70%): File Table + Overwrite Checkbox -->
+      <section class="left-panel">
+        <div class="table-card">
+          <div class="table-scroll">
+            <table class="file-table">
+              <thead>
+                <tr>
+                  <th class="col-file sortable" data-sort="name">File <span class="sort-arrow"></span></th>
+                  <th class="col-size sortable" data-sort="size">Current Size <span class="sort-arrow"></span></th>
+                  <th class="col-codec sortable" data-sort="codec">Codec <span class="sort-arrow"></span></th>
+                  <th class="col-est sortable" data-sort="est">Est. New Size <span class="sort-arrow"></span></th>
+                  <th class="col-status sortable" data-sort="status" aria-label="Status">Status <span class="sort-arrow"></span></th>
+                </tr>
+              </thead>
+              <tbody id="file-tbody"></tbody>
+            </table>
+
+            <div id="empty-state" class="empty-state">
+              <div class="empty-icon">🎬</div>
+              <div class="empty-title">No game clips queued yet</div>
+              <button id="btn-scan-clips" class="btn-scan-clips" type="button">
+                Scan my game clips
+              </button>
+              <div class="empty-hint">Checks Medal, ShadowPlay, ReLive &amp; OBS folders</div>
+              <div id="empty-feedback" class="empty-hint"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="left-footer-row">
+          <label class="overwrite-row">
+            <input type="checkbox" id="chk-overwrite" />
+            <span class="overwrite-text">
+              <strong>Overwrite existing files</strong>
+              <span class="overwrite-helper">Save directly over original files (recommended for saving space)</span>
+            </span>
+          </label>
+          <div class="left-footer-actions">
+            <button id="btn-remove" class="btn btn-ghost btn-clear-sm" type="button" disabled>Remove</button>
+            <button id="btn-clear" class="btn btn-ghost btn-clear-sm" type="button">Clear</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Sidebar (~30%): Controls & Presets -->
+      <aside class="right-sidebar">
+        <div class="control-group">
+          <div class="btn-row">
+            <button id="btn-add-file" class="btn btn-secondary" type="button">+ Add File</button>
+            <button id="btn-add-folder" class="btn btn-secondary" type="button">+ Add Folder</button>
+          </div>
+          <div class="drag-hint">Drag and drop files here</div>
+        </div>
+
+        <div class="control-group action-stack">
+          <button id="btn-run" class="btn btn-green" type="button">Run</button>
+          <button id="btn-stop" class="btn btn-stop" type="button" disabled>Stop</button>
+        </div>
+
+        <div class="control-group preset-group">
+          <button id="btn-estimate" class="btn btn-blue" type="button">Estimate</button>
+          <div class="section-label">Quality</div>
+          <div class="segmented-pill" id="preset-pills" role="radiogroup" aria-label="Quality">
+            <button type="button" class="pill" data-preset="high" title="Smallest files (aggressive compression)">Low</button>
+            <button type="button" class="pill active" data-preset="balanced" title="Best balance of quality and space savings">Balanced</button>
+            <button type="button" class="pill" data-preset="low" title="Near-lossless quality (larger files)">High</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Footer Bar -->
+    <footer class="footer-bar">
+      <div class="footer-left">
+        <span id="status-dot" class="status-dot"></span>
+        <span id="engine-status">Preparing video engine...</span>
+      </div>
+      <div class="footer-right">
+        <span id="space-saved-badge" class="savings-badge">Space saved: 0 MB</span>
+      </div>
+    </footer>
+    </div>
+  </div>
+
+  <!-- Before / After Preview Modal -->
+  <div id="preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <div id="preview-title" class="modal-title">Spot the difference?</div>
+          <div id="preview-sub" class="modal-subtitle">3-second mid-clip comparison</div>
+        </div>
+        <button id="btn-close-preview" class="modal-close" type="button" aria-label="Close">×</button>
+      </div>
+
+      <div id="preview-loading" class="preview-loading">
+        <div class="spinner"></div>
+        <span>Preparing 3-second comparison...</span>
+      </div>
+
+      <div id="preview-stage" class="preview-stage hidden">
+        <div class="video-compare" id="video-compare">
+          <video id="vid-after" class="vid-layer" loop muted playsinline></video>
+          <div id="vid-before-wrap" class="vid-before-wrap">
+            <video id="vid-before" class="vid-layer" loop muted playsinline></video>
+          </div>
+          <div id="compare-divider" class="compare-divider">
+            <div class="compare-handle">⇄</div>
+          </div>
+          <span class="badge-corner badge-before">Original</span>
+          <span class="badge-corner badge-after">Compressed</span>
+        </div>
+
+        <div class="preview-controls">
+          <button id="btn-preview-play" class="btn btn-secondary btn-sm" type="button">Pause</button>
+          <span class="preview-tip">Drag the slider left or right to compare</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right-Click Context Menu -->
+  <div id="context-menu" class="context-menu hidden" role="menu">
+    <button type="button" class="ctx-item" data-action="play">Play</button>
+    <button type="button" class="ctx-item" data-action="mediainfo">Media Info</button>
+    <button type="button" class="ctx-item" data-action="reveal">Open file location</button>
+    <button type="button" class="ctx-item" data-action="copy">Copy path</button>
+    <div class="ctx-sep"></div>
+    <button type="button" class="ctx-item ctx-danger" data-action="remove">Remove</button>
+  </div>
+
+  <!-- Media Info Modal -->
+  <div id="mediainfo-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-md">
+      <div class="modal-header">
+        <div>
+          <div id="mi-title" class="modal-title">Media Info</div>
+          <div id="mi-sub" class="modal-subtitle">Inspecting file...</div>
+        </div>
+        <button id="btn-close-mediainfo" class="modal-close" type="button" aria-label="Close">×</button>
+      </div>
+      <div id="mi-body" class="mi-body"></div>
+    </div>
+  </div>
+
+  <!-- Clear Files Confirmation Modal -->
+  <div id="confirm-clear-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <div class="modal-title">Clear Files?</div>
+        <button id="btn-close-clear" class="modal-close" type="button" aria-label="Close">×</button>
+      </div>
+      <div id="confirm-clear-text" class="confirm-text">Remove all files from the list?</div>
+      <div class="confirm-actions">
+        <button id="btn-cancel-clear" class="btn btn-secondary btn-sm" type="button">Cancel</button>
+        <button id="btn-confirm-clear" class="btn btn-stop btn-sm" type="button">Clear All</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

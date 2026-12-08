@@ -1,0 +1,11 @@
+/clipshrink-cli
+/clipshrink-cli.exe
+/clipshrink
+/clipshrink.exe
+/ffmpeg.exe
+/ffprobe.exe
+*.exe~
+*.clipshrink.tmp
+/bin/
+/dist/
+.DS_Store

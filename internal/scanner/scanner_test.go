@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"clipshrink/internal/cache"
 )
@@ -109,5 +110,36 @@ func TestSweepAndScan(t *testing.T) {
 	itemsOW, err := Scan(context.Background(), []string{filepath.Join(clipsDir, "has_comp.mp4")}, fp, store, "balanced", true)
 	if err != nil || len(itemsOW) != 1 || itemsOW[0].Status != "queued" {
 		t.Fatalf("expected queued when overwrite=true, got %+v (err=%v)", itemsOW, err)
+	}
+
+	// Test-output files (.clipshrink-test.) must be excluded from scan and only swept when >24h old.
+	freshTest := filepath.Join(clipsDir, "clip.clipshrink-test.mp4")
+	oldTest := filepath.Join(clipsDir, "stale.clipshrink-test.mp4")
+	_ = os.WriteFile(freshTest, []byte("test"), 0o644)
+	_ = os.WriteFile(oldTest, []byte("oldtest"), 0o644)
+	oldTime := time.Now().Add(-25 * time.Hour)
+	_ = os.Chtimes(oldTest, oldTime, oldTime)
+
+	if IsTestOutputName("clip.mp4") || !IsTestOutputName("clip.clipshrink-test.mp4") {
+		t.Fatalf("IsTestOutputName unexpected result")
+	}
+	if TestOutputPath(filepath.Join(clipsDir, "clip.mp4")) != freshTest {
+		t.Fatalf("TestOutputPath mismatch")
+	}
+	scanWithTests, err := Scan(context.Background(), []string{clipsDir}, fp, store, "balanced", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range scanWithTests {
+		if IsTestOutputName(filepath.Base(it.Path)) {
+			t.Fatalf("scan should ignore test output file %s", it.Path)
+		}
+	}
+	swept, _ := SweepTempFiles([]string{clipsDir})
+	if len(swept) != 1 || filepath.Base(swept[0]) != "stale.clipshrink-test.mp4" {
+		t.Fatalf("expected only >24h old test file to be swept, got %v", swept)
+	}
+	if _, err := os.Stat(freshTest); err != nil {
+		t.Fatalf("fresh test file should survive sweep: %v", err)
 	}
 }

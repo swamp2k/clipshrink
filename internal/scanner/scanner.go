@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"clipshrink/internal/cache"
 	"clipshrink/internal/ffmpeg"
@@ -34,7 +35,28 @@ func IsSupportedExt(ext string) bool {
 	}
 }
 
-// SweepTempFiles removes orphaned *.clipshrink.tmp files in the target directories.
+// IsTestOutputName reports whether name is a temporary ClipShrink test conversion file.
+func IsTestOutputName(name string) bool {
+	return strings.Contains(strings.ToLower(name), ".clipshrink-test.")
+}
+
+// TestOutputPath returns the temporary side-by-side test output path for srcPath.
+func TestOutputPath(srcPath string) string {
+	ext := filepath.Ext(srcPath)
+	base := filepath.Base(srcPath)
+	stem := strings.TrimSuffix(base, ext)
+	return filepath.Join(filepath.Dir(srcPath), stem+".clipshrink-test"+ext)
+}
+
+// PlannedOutputPath returns the output path a batch run would write for srcPath.
+func PlannedOutputPath(srcPath string, overwrite bool) string {
+	if overwrite {
+		return srcPath
+	}
+	return filepath.Join(filepath.Dir(srcPath), "Compressed", filepath.Base(srcPath))
+}
+
+// SweepTempFiles removes orphaned *.clipshrink.tmp files (and >24h old test files) in target directories.
 func SweepTempFiles(paths []string) (removed []string, errs []error) {
 	seenDirs := make(map[string]struct{})
 	for _, p := range paths {
@@ -56,10 +78,17 @@ func SweepTempFiles(paths []string) (removed []string, errs []error) {
 		seenDirs[root] = struct{}{}
 
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
-			if werr != nil {
+			if werr != nil || d.IsDir() {
 				return nil
 			}
-			if !d.IsDir() && strings.HasSuffix(strings.ToLower(d.Name()), ".clipshrink.tmp") {
+			lower := strings.ToLower(d.Name())
+			shouldDelete := strings.HasSuffix(lower, ".clipshrink.tmp")
+			if !shouldDelete && IsTestOutputName(d.Name()) {
+				if fi, ierr := d.Info(); ierr == nil && time.Since(fi.ModTime()) > 24*time.Hour {
+					shouldDelete = true
+				}
+			}
+			if shouldDelete {
 				if rerr := os.Remove(path); rerr != nil {
 					errs = append(errs, rerr)
 				} else {
@@ -163,7 +192,7 @@ func collectCandidates(paths []string) ([]string, error) {
 			continue
 		}
 		if !info.IsDir() {
-			if !strings.HasSuffix(strings.ToLower(info.Name()), ".clipshrink.tmp") && IsSupportedExt(filepath.Ext(abs)) {
+			if !strings.HasSuffix(strings.ToLower(info.Name()), ".clipshrink.tmp") && !IsTestOutputName(info.Name()) && IsSupportedExt(filepath.Ext(abs)) {
 				if _, ok := seen[abs]; !ok {
 					seen[abs] = struct{}{}
 					files = append(files, abs)
@@ -183,7 +212,7 @@ func collectCandidates(paths []string) ([]string, error) {
 				}
 				return nil
 			}
-			if strings.HasSuffix(strings.ToLower(d.Name()), ".clipshrink.tmp") {
+			if strings.HasSuffix(strings.ToLower(d.Name()), ".clipshrink.tmp") || IsTestOutputName(d.Name()) {
 				return nil
 			}
 			if IsSupportedExt(filepath.Ext(d.Name())) {

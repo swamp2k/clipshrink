@@ -79,6 +79,33 @@ func main() {
 	if info.VideoCodec != "h264" || info.Width != 1920 || info.FPS != 60 || info.AudioStreams != 2 || info.AudioBitrate != 320000 || info.SubtitleStreams != 1 || !info.IsProcessed() {
 		t.Fatalf("unexpected MediaInfo: %+v", info)
 	}
+	if info.VideoStreams != 1 || info.StreamCount != 4 || len(info.VideoTracks) != 1 || len(info.AudioTracks) != 2 || len(info.SubtitleTracks) != 1 {
+		t.Fatalf("unexpected track slices: %+v", info)
+	}
+
+	// Test MKV BPS fallback and handler_name filtering
+	mockMKV := buildMockBinary(t, dir, "mock_ffprobe_mkv", `package main
+import "fmt"
+func main() {
+	fmt.Print(`+"`"+`{
+		"format": {"format_name": "matroska,webm", "format_long_name": "Matroska / WebM", "duration": "30.0", "size": "2048", "bit_rate": "546"},
+		"streams": [
+			{"index": 0, "codec_type": "video", "codec_name": "h264", "codec_long_name": "H.264 / AVC", "profile": "High", "level": 41, "width": 2560, "height": 1440, "pix_fmt": "yuv420p", "avg_frame_rate": "60/1", "tags": {"BPS": "12000000", "handler_name": "VideoHandler"}},
+			{"index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 2, "channel_layout": "stereo", "sample_rate": "48000", "tags": {"BPS-eng": "192000", "title": "Game Audio", "language": "eng"}},
+			{"index": 2, "codec_type": "audio", "codec_name": "opus", "channels": 1, "sample_rate": "48000", "tags": {"handler_name": "Discord Mic"}}
+		]
+	}`+"`"+`)
+}`)
+	mkvInfo, err := ProbeFile(context.Background(), mockMKV, "clip.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mkvInfo.VideoBitrate != 12000000 || mkvInfo.VideoTracks[0].Title != "" || mkvInfo.VideoTracks[0].Profile != "High" {
+		t.Fatalf("unexpected MKV video track: %+v", mkvInfo.VideoTracks[0])
+	}
+	if mkvInfo.AudioTracks[0].Title != "Game Audio" || mkvInfo.AudioTracks[0].Bitrate != 192000 || mkvInfo.AudioTracks[1].Title != "Discord Mic" {
+		t.Fatalf("unexpected MKV audio tracks: %+v", mkvInfo.AudioTracks)
+	}
 
 	// Mock ffmpeg where hevc_nvenc fails and hevc_qsv succeeds
 	mockFFmpeg := buildMockBinary(t, dir, "mock_ffmpeg", `package main

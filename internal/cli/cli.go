@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the CLI version string.
-const Version = "0.1.0-m1"
+const Version = "0.2.0"
 
 // Run executes the clipshrink-cli command with the given arguments.
 // Returns an exit code (0 = success, 1 = error, 130 = cancelled).
@@ -47,6 +47,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runEstimate(ctx, rest, stdout, stderr)
 	case "run":
 		return runEncode(ctx, rest, stdout, stderr)
+	case "test-convert":
+		return runTestConvert(ctx, rest, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", sub)
 		printUsage(stderr)
@@ -56,7 +58,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: clipshrink-cli <command> [options] [paths...]")
-	fmt.Fprintln(w, "Commands: probe, scan, estimate, run, version")
+	fmt.Fprintln(w, "Commands: probe, scan, estimate, run, test-convert, version")
 }
 
 // parseInterspersedArgs parses flags even when positional arguments appear before or between flags.
@@ -154,6 +156,7 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	jsonOut := fs.Bool("json", false, "Emit NDJSON output")
 	presetFlag := fs.String("preset", "balanced", "Compression preset (low, balanced, high)")
 	overwrite := fs.Bool("overwrite", false, "Overwrite mode")
+	noSweep := fs.Bool("no-sweep", false, "Skip sweeping orphaned temporary files")
 	ffprobeFlag := fs.String("ffprobe", "", "Path to ffprobe binary")
 	cacheDir := fs.String("cache-dir", "", "Override cache directory")
 
@@ -180,10 +183,12 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	store, _ := cache.Open(*cacheDir)
 	w := ndjson.NewWriter(stdout)
 
-	removed, _ := scanner.SweepTempFiles(posArgs)
-	if *jsonOut && len(removed) > 0 {
-		cnt := len(removed)
-		_ = w.Emit(ndjson.Event{Type: "sweep", RemovedCount: &cnt, RemovedFiles: removed})
+	if !*noSweep {
+		removed, _ := scanner.SweepTempFiles(posArgs)
+		if *jsonOut && len(removed) > 0 {
+			cnt := len(removed)
+			_ = w.Emit(ndjson.Event{Type: "sweep", RemovedCount: &cnt, RemovedFiles: removed})
+		}
 	}
 
 	items, err := scanner.Scan(ctx, posArgs, fpPath, store, string(preset), *overwrite)
@@ -206,14 +211,16 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		if *jsonOut {
 			ev := ndjson.Event{
-				Type:         "scan_file",
-				Path:         it.Path,
-				OutputPath:   it.OutputPath,
-				Status:       it.Status,
-				SkipReason:   it.SkipReason,
-				Error:        it.Error,
-				SizeBytes:    it.SizeBytes,
-				NewSizeBytes: it.NewSizeBytes,
+				Type:              "scan_file",
+				Path:              it.Path,
+				OutputPath:        it.OutputPath,
+				PlannedOutputPath: scanner.PlannedOutputPath(it.Path, *overwrite),
+				Status:            it.Status,
+				SkipReason:        it.SkipReason,
+				Error:             it.Error,
+				SizeBytes:         it.SizeBytes,
+				NewSizeBytes:      it.NewSizeBytes,
+				Media:             it.Info,
 			}
 			if it.Info != nil {
 				ev.DurationSec = it.Info.DurationSec
@@ -557,6 +564,130 @@ func runEncode(ctx context.Context, args []string, stdout, stderr io.Writer) int
 			LifetimeBytesSaved: lifeSaved,
 			LifetimeFilesDone:  lifeFiles,
 		})
+	}
+	return 0
+}
+
+func runTestConvert(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("test-convert", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "Emit NDJSON output")
+	presetFlag := fs.String("preset", "balanced", "Compression preset (low, balanced, high)")
+	outputFlag := fs.String("output", "", "Optional explicit output path for the test-converted file")
+	lowPrio := fs.Bool("low-priority", false, "Run at low CPU and I/O priority")
+	ffmpegFlag := fs.String("ffmpeg", "", "Path to ffmpeg binary")
+	ffprobeFlag := fs.String("ffprobe", "", "Path to ffprobe binary")
+	encoderFlag := fs.String("encoder", "auto", "Force encoder")
+
+	posArgs, err := parseInterspersedArgs(fs, args)
+	if err != nil {
+		return 1
+	}
+	if len(posArgs) != 1 {
+		fmt.Fprintln(stderr, "test-convert requires exactly one file path")
+		return 1
+	}
+	srcPath := posArgs[0]
+	if scanner.IsTestOutputName(srcPath) {
+		fmt.Fprintln(stderr, "cannot test-convert a temporary clipshrink test file")
+		return 1
+	}
+	preset, err := presets.Parse(*presetFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if *lowPrio {
+		_ = priority.ApplyLowPriority()
+	}
+
+	paths, err := ffmpeg.Locate(*ffmpegFlag, *ffprobeFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "ffmpeg/ffprobe error: %v\n", err)
+		return 1
+	}
+
+	w := ndjson.NewWriter(stdout)
+	probeRes := ffmpeg.DetectHardware(ctx, paths, *encoderFlag)
+	if !probeRes.Ready {
+		fmt.Fprintf(stderr, "encoder probe failed: %s\n", probeRes.Error)
+		return 1
+	}
+	if *jsonOut {
+		_ = w.Emit(ndjson.Event{
+			Type:          "probe",
+			Ready:         &probeRes.Ready,
+			Encoder:       probeRes.Encoder,
+			HardwareAccel: &probeRes.HardwareAccel,
+			StatusLabel:   probeRes.StatusLabel,
+		})
+		_ = w.Emit(ndjson.Event{
+			Type:   "file_start",
+			Path:   srcPath,
+			Preset: string(preset),
+		})
+	}
+
+	tOpts := transcoder.Options{
+		FFmpegPath:  paths.FFmpeg,
+		FFprobePath: paths.FFprobe,
+		Encoder:     probeRes.Encoder,
+		VAAPIDevice: probeRes.VAAPIDevice,
+		Preset:      preset,
+		LowPriority: *lowPrio,
+	}
+
+	res := transcoder.TestTranscodeFile(ctx, tOpts, srcPath, *outputFlag, func(p transcoder.Progress) {
+		if *jsonOut {
+			_ = w.Emit(ndjson.Event{
+				Type:    "file_progress",
+				Path:    srcPath,
+				Percent: p.Percent,
+				Speed:   p.Speed,
+			})
+		}
+	})
+
+	if res.Cancelled {
+		if *jsonOut {
+			_ = w.Emit(ndjson.Event{Type: "cancelled", Path: srcPath, Message: "test-convert cancelled"})
+		}
+		return 130
+	}
+	if res.Error != "" {
+		if *jsonOut {
+			_ = w.Emit(ndjson.Event{Type: "file_error", Path: srcPath, Error: res.Error})
+		} else {
+			fmt.Fprintf(stderr, "error %s: %s\n", srcPath, res.Error)
+		}
+		return 1
+	}
+
+	if *jsonOut {
+		wouldSkip := res.WouldSkipOptimal
+		verPassed := res.VerificationPassed
+		hw := probeRes.HardwareAccel
+		_ = w.Emit(ndjson.Event{
+			Type:               "test_convert_complete",
+			Path:               res.SourcePath,
+			OutputPath:         res.OutputPath,
+			Preset:             string(preset),
+			Encoder:            probeRes.Encoder,
+			HardwareAccel:      &hw,
+			OriginalSizeBytes:  res.OriginalSizeBytes,
+			NewSizeBytes:       res.NewSizeBytes,
+			BytesSaved:         res.BytesSaved,
+			SavingsPercent:     res.SavingsPercent,
+			EncodeDurationMs:   res.EncodeDurationMs,
+			WouldSkipOptimal:   &wouldSkip,
+			VerificationPassed: &verPassed,
+			VerificationNotes:  res.VerificationNotes,
+			Before:             res.Before,
+			After:              res.After,
+		})
+	} else {
+		fmt.Fprintf(stdout, "test-converted %s -> %s (%d -> %d bytes, %.1f%% saved)\n",
+			res.SourcePath, res.OutputPath, res.OriginalSizeBytes, res.NewSizeBytes, res.SavingsPercent)
 	}
 	return 0
 }

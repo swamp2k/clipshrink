@@ -198,4 +198,29 @@ func TestTranscodeOutcomes(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".slow_cancel.mp4.clipshrink.tmp")); !os.IsNotExist(err) {
 		t.Fatalf("expected .tmp to be removed after cancellation")
 	}
+
+	// 5. Non-destructive TestTranscodeFile: keeps source intact, keeps output even if <10% smaller, does not touch cache
+	beforeBytes, beforeFiles := store.LifetimeStats()
+	testRes := TestTranscodeFile(context.Background(), Options{
+		FFmpegPath: ffBin, FFprobePath: fpBin, Encoder: "libx265", Preset: presets.Balanced, CacheStore: store,
+	}, clip2, "", nil)
+	if !testRes.Completed || testRes.Error != "" {
+		t.Fatalf("TestTranscodeFile failed: %+v", testRes)
+	}
+	if !testRes.WouldSkipOptimal || !testRes.VerificationPassed {
+		t.Fatalf("expected WouldSkipOptimal=true and VerificationPassed=true, got %+v", testRes)
+	}
+	if testRes.Before == nil || testRes.After == nil || testRes.OutputPath == clip2 {
+		t.Fatalf("unexpected before/after or output path: %+v", testRes)
+	}
+	if _, err := os.Stat(testRes.OutputPath); err != nil {
+		t.Fatalf("expected test output file to remain on disk: %v", err)
+	}
+	if origInfo, err := os.Stat(clip2); err != nil || origInfo.Size() != 10000 {
+		t.Fatalf("expected original file untouched, err=%v", err)
+	}
+	afterBytes, afterFiles := store.LifetimeStats()
+	if afterBytes != beforeBytes || afterFiles != beforeFiles {
+		t.Fatalf("TestTranscodeFile must not mutate CacheStore lifetime stats")
+	}
 }

@@ -350,6 +350,7 @@ func (a *App) AddPaths(paths []string) ([]FileItem, error) {
 
 	var scanned []FileItem
 	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	sc.Buffer(make([]byte, 64*1024), 2*1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -715,6 +716,7 @@ func (a *App) startOperation(op, preset string, overwrite bool) error {
 	go func() {
 		defer a.finishOperation()
 		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 64*1024), 2*1024*1024)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if line == "" {

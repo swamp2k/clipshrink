@@ -5,6 +5,8 @@ import (
 	"io"
 	"sync"
 	"time"
+
+	"clipshrink/internal/ffmpeg"
 )
 
 // Writer writes newline-delimited JSON (NDJSON) events in a thread-safe manner.
@@ -37,18 +39,26 @@ type Event struct {
 	RemovedFiles []string `json:"removed_files,omitempty"`
 
 	// File identity & media info
-	Path            string  `json:"path,omitempty"`
-	OutputPath      string  `json:"output_path,omitempty"`
-	Status          string  `json:"status,omitempty"`
-	SkipReason      string  `json:"skip_reason,omitempty"`
-	SizeBytes       int64   `json:"size_bytes,omitempty"`
-	DurationSec     float64 `json:"duration_sec,omitempty"`
-	VideoCodec      string  `json:"video_codec,omitempty"`
-	Width           int     `json:"width,omitempty"`
-	Height          int     `json:"height,omitempty"`
-	FPS             float64 `json:"fps,omitempty"`
-	AudioStreams    int     `json:"audio_streams,omitempty"`
-	SubtitleStreams int     `json:"subtitle_streams,omitempty"`
+	Path              string            `json:"path,omitempty"`
+	OutputPath        string            `json:"output_path,omitempty"`
+	PlannedOutputPath string            `json:"planned_output_path,omitempty"`
+	Status            string            `json:"status,omitempty"`
+	SkipReason        string            `json:"skip_reason,omitempty"`
+	SizeBytes         int64             `json:"size_bytes,omitempty"`
+	DurationSec       float64           `json:"duration_sec,omitempty"`
+	VideoCodec        string            `json:"video_codec,omitempty"`
+	Width             int               `json:"width,omitempty"`
+	Height            int               `json:"height,omitempty"`
+	FPS               float64           `json:"fps,omitempty"`
+	AudioStreams      int               `json:"audio_streams,omitempty"`
+	SubtitleStreams   int               `json:"subtitle_streams,omitempty"`
+	Media             *ffmpeg.MediaInfo `json:"media,omitempty"`
+	Before            *ffmpeg.MediaInfo `json:"before,omitempty"`
+	After             *ffmpeg.MediaInfo `json:"after,omitempty"`
+	EncodeDurationMs  int64             `json:"encode_duration_ms,omitempty"`
+	WouldSkipOptimal  *bool             `json:"would_skip_optimal,omitempty"`
+	VerificationPassed *bool            `json:"verification_passed,omitempty"`
+	VerificationNotes []string          `json:"verification_notes,omitempty"`
 
 	// Estimate fields
 	Preset             string  `json:"preset,omitempty"`

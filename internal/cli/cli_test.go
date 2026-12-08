@@ -43,3 +43,14 @@ func TestProbeMissingFFmpegJSON(t *testing.T) {
 		t.Fatalf("unexpected probe event: %v", ev)
 	}
 }
+
+func TestTestConvertRejectsTestFile(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"test-convert", "--json", `C:\Clips\demo.clipshrink-test.mp4`}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit code for .clipshrink-test. input")
+	}
+	if !strings.Contains(stderr.String(), "temporary clipshrink test file") {
+		t.Fatalf("unexpected stderr: %s", stderr.String())
+	}
+}

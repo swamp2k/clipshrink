@@ -281,6 +281,179 @@ func TranscodeFile(ctx context.Context, opts Options, item scanner.ScannedFile, 
 	return res
 }
 
+// TestResult describes the outcome of a non-destructive single-file test transcode.
+type TestResult struct {
+	SourcePath         string
+	OutputPath         string
+	Completed          bool
+	Cancelled          bool
+	Error              string
+	Before             *ffmpeg.MediaInfo
+	After              *ffmpeg.MediaInfo
+	OriginalSizeBytes  int64
+	NewSizeBytes       int64
+	BytesSaved         int64
+	SavingsPercent     float64
+	EncodeDurationMs   int64
+	WouldSkipOptimal   bool
+	VerificationPassed bool
+	VerificationNotes  []string
+}
+
+// TestTranscodeFile transcodes srcPath to a temporary test output path without touching
+// the original file or updating CacheStore, returning full before/after MediaInfo.
+func TestTranscodeFile(ctx context.Context, opts Options, srcPath, destPath string, onProgress func(Progress)) TestResult {
+	res := TestResult{
+		SourcePath: srcPath,
+	}
+
+	st, err := os.Stat(srcPath)
+	if err != nil {
+		res.Error = "unable to access source file"
+		return res
+	}
+	if st.IsDir() {
+		res.Error = "source path must be a file, not a directory"
+		return res
+	}
+	origSize := st.Size()
+	origModTime := st.ModTime()
+	res.OriginalSizeBytes = origSize
+
+	beforeInfo, err := ffmpeg.ProbeFile(ctx, opts.FFprobePath, srcPath)
+	if err != nil {
+		res.Error = fmt.Sprintf("unable to probe source file: %v", err)
+		return res
+	}
+	beforeInfo.SizeBytes = origSize
+	res.Before = beforeInfo
+
+	if destPath == "" {
+		destPath = scanner.TestOutputPath(srcPath)
+	}
+	destDir := filepath.Dir(destPath)
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		res.Error = "unable to create test output directory"
+		return res
+	}
+	tmpPath := filepath.Join(destDir, "."+filepath.Base(destPath)+".clipshrink.tmp")
+
+	args, err := BuildArgs(opts, beforeInfo, srcPath, tmpPath)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+
+	startedAt := time.Now()
+	cmd := exec.CommandContext(ctx, opts.FFmpegPath, args...)
+	cmd.SysProcAttr = priority.ChildSysProcAttr(opts.LowPriority)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		res.Error = "failed to start encoder"
+		return res
+	}
+	var stderrBuf cappedBuffer
+	stderrBuf.limit = 4096
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		res.Error = "failed to start encoder"
+		return res
+	}
+
+	progressDone := make(chan struct{})
+	go func() {
+		defer close(progressDone)
+		var lastEmit time.Time
+		var lastPct float64 = -1
+		_ = ffmpeg.ParseProgress(stdout, beforeInfo.DurationSec, func(u ffmpeg.ProgressUpdate) {
+			if onProgress == nil {
+				return
+			}
+			now := time.Now()
+			if u.Done || lastPct < 0 || math.Abs(u.Percent-lastPct) >= 1.0 || now.Sub(lastEmit) >= 250*time.Millisecond {
+				lastEmit = now
+				lastPct = u.Percent
+				onProgress(Progress{Percent: u.Percent, Speed: u.Speed})
+			}
+		})
+	}()
+
+	waitErr := cmd.Wait()
+	<-progressDone
+	res.EncodeDurationMs = time.Since(startedAt).Milliseconds()
+
+	if ctx.Err() != nil {
+		removeWithRetry(tmpPath)
+		res.Cancelled = true
+		return res
+	}
+	if waitErr != nil {
+		removeWithRetry(tmpPath)
+		res.Error = summarizeFFmpegError(stderrBuf.String())
+		return res
+	}
+
+	afterInfo, err := ffmpeg.ProbeFile(ctx, opts.FFprobePath, tmpPath)
+	if err != nil {
+		removeWithRetry(tmpPath)
+		res.Error = "output verification failed: unreadable output"
+		return res
+	}
+
+	tmpStat, err := os.Stat(tmpPath)
+	if err != nil {
+		removeWithRetry(tmpPath)
+		res.Error = "output verification failed: missing temp file"
+		return res
+	}
+	newSize := tmpStat.Size()
+
+	var notes []string
+	if strings.ToLower(afterInfo.VideoCodec) != "hevc" {
+		notes = append(notes, fmt.Sprintf("unexpected video codec %q (expected hevc)", afterInfo.VideoCodec))
+	}
+	if afterInfo.AudioStreams != beforeInfo.AudioStreams {
+		notes = append(notes, fmt.Sprintf("audio stream count changed (%d -> %d)", beforeInfo.AudioStreams, afterInfo.AudioStreams))
+	}
+	if afterInfo.SubtitleStreams != beforeInfo.SubtitleStreams {
+		notes = append(notes, fmt.Sprintf("subtitle stream count changed (%d -> %d)", beforeInfo.SubtitleStreams, afterInfo.SubtitleStreams))
+	}
+	if beforeInfo.DurationSec > 0 && math.Abs(afterInfo.DurationSec-beforeInfo.DurationSec) > 1.0 {
+		notes = append(notes, fmt.Sprintf("duration mismatch (%.2fs -> %.2fs)", beforeInfo.DurationSec, afterInfo.DurationSec))
+	}
+
+	removeWithRetry(destPath)
+	_ = os.Chtimes(tmpPath, origModTime, origModTime)
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		removeWithRetry(tmpPath)
+		res.Error = "failed to save test-converted file"
+		return res
+	}
+	_ = os.Chtimes(destPath, origModTime, origModTime)
+
+	afterInfo.Path = destPath
+	afterInfo.SizeBytes = newSize
+
+	bytesSaved := origSize - newSize
+	savingsPct := 0.0
+	if origSize > 0 {
+		savingsPct = (float64(bytesSaved) / float64(origSize)) * 100.0
+	}
+
+	res.Completed = true
+	res.OutputPath = destPath
+	res.After = afterInfo
+	res.NewSizeBytes = newSize
+	res.BytesSaved = bytesSaved
+	res.SavingsPercent = savingsPct
+	res.WouldSkipOptimal = origSize <= 0 || float64(bytesSaved)/float64(origSize) < 0.10
+	res.VerificationPassed = len(notes) == 0
+	res.VerificationNotes = notes
+	return res
+}
+
 func removeWithRetry(path string) {
 	for i := 0; i < 10; i++ {
 		if err := os.Remove(path); err == nil || os.IsNotExist(err) {

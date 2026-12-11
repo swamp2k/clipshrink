@@ -19,7 +19,7 @@ import (
 )
 
 // Version is the CLI version string.
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 // Run executes the clipshrink-cli command with the given arguments.
 // Returns an exit code (0 = success, 1 = error, 130 = cancelled).

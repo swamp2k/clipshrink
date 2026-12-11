@@ -144,7 +144,7 @@ func TranscodeFile(ctx context.Context, opts Options, item scanner.ScannedFile, 
 
 	st, err := os.Stat(item.Path)
 	if err != nil {
-		res.Error = "unable to access source file"
+		res.Error = fmt.Sprintf("unable to access source file: %v", err)
 		return res
 	}
 	origSize := st.Size()
@@ -155,7 +155,7 @@ func TranscodeFile(ctx context.Context, opts Options, item scanner.ScannedFile, 
 	if !opts.Overwrite {
 		destDir = filepath.Join(destDir, "Compressed")
 		if err := os.MkdirAll(destDir, 0o755); err != nil {
-			res.Error = "unable to create Compressed folder"
+			res.Error = fmt.Sprintf("unable to create Compressed folder: %v", err)
 			return res
 		}
 	}
@@ -173,7 +173,7 @@ func TranscodeFile(ctx context.Context, opts Options, item scanner.ScannedFile, 
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		res.Error = "failed to start encoder"
+		res.Error = fmt.Sprintf("failed to start encoder: %v", err)
 		return res
 	}
 	var stderrBuf cappedBuffer
@@ -181,7 +181,7 @@ func TranscodeFile(ctx context.Context, opts Options, item scanner.ScannedFile, 
 	cmd.Stderr = &stderrBuf
 
 	if err := cmd.Start(); err != nil {
-		res.Error = "failed to start encoder"
+		res.Error = fmt.Sprintf("failed to start encoder: %v", err)
 		return res
 	}
 
@@ -221,7 +221,7 @@ func TranscodeFile(ctx context.Context, opts Options, item scanner.ScannedFile, 
 	newInfo, err := ffmpeg.ProbeFile(ctx, opts.FFprobePath, tmpPath)
 	if err != nil {
 		removeWithRetry(tmpPath)
-		res.Error = "output verification failed: unreadable output"
+		res.Error = fmt.Sprintf("output verification failed: unreadable output: %v", err)
 		return res
 	}
 	if strings.ToLower(newInfo.VideoCodec) != "hevc" {
@@ -244,7 +244,7 @@ func TranscodeFile(ctx context.Context, opts Options, item scanner.ScannedFile, 
 	tmpStat, err := os.Stat(tmpPath)
 	if err != nil {
 		removeWithRetry(tmpPath)
-		res.Error = "output verification failed: missing temp file"
+		res.Error = fmt.Sprintf("output verification failed: missing temp file: %v", err)
 		return res
 	}
 	newSize := tmpStat.Size()
@@ -261,9 +261,9 @@ func TranscodeFile(ctx context.Context, opts Options, item scanner.ScannedFile, 
 
 	// Atomic swap & mtime preservation
 	_ = os.Chtimes(tmpPath, origModTime, origModTime)
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	if err := renameWithRetry(ctx, tmpPath, destPath); err != nil {
 		removeWithRetry(tmpPath)
-		res.Error = "failed to save compressed file"
+		res.Error = fmt.Sprintf("failed to save compressed file: %v", err)
 		return res
 	}
 	_ = os.Chtimes(destPath, origModTime, origModTime)
@@ -309,7 +309,7 @@ func TestTranscodeFile(ctx context.Context, opts Options, srcPath, destPath stri
 
 	st, err := os.Stat(srcPath)
 	if err != nil {
-		res.Error = "unable to access source file"
+		res.Error = fmt.Sprintf("unable to access source file: %v", err)
 		return res
 	}
 	if st.IsDir() {
@@ -333,7 +333,7 @@ func TestTranscodeFile(ctx context.Context, opts Options, srcPath, destPath stri
 	}
 	destDir := filepath.Dir(destPath)
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		res.Error = "unable to create test output directory"
+		res.Error = fmt.Sprintf("unable to create test output directory: %v", err)
 		return res
 	}
 	tmpPath := filepath.Join(destDir, "."+filepath.Base(destPath)+".clipshrink.tmp")
@@ -350,7 +350,7 @@ func TestTranscodeFile(ctx context.Context, opts Options, srcPath, destPath stri
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		res.Error = "failed to start encoder"
+		res.Error = fmt.Sprintf("failed to start encoder: %v", err)
 		return res
 	}
 	var stderrBuf cappedBuffer
@@ -358,7 +358,7 @@ func TestTranscodeFile(ctx context.Context, opts Options, srcPath, destPath stri
 	cmd.Stderr = &stderrBuf
 
 	if err := cmd.Start(); err != nil {
-		res.Error = "failed to start encoder"
+		res.Error = fmt.Sprintf("failed to start encoder: %v", err)
 		return res
 	}
 
@@ -398,14 +398,14 @@ func TestTranscodeFile(ctx context.Context, opts Options, srcPath, destPath stri
 	afterInfo, err := ffmpeg.ProbeFile(ctx, opts.FFprobePath, tmpPath)
 	if err != nil {
 		removeWithRetry(tmpPath)
-		res.Error = "output verification failed: unreadable output"
+		res.Error = fmt.Sprintf("output verification failed: unreadable output: %v", err)
 		return res
 	}
 
 	tmpStat, err := os.Stat(tmpPath)
 	if err != nil {
 		removeWithRetry(tmpPath)
-		res.Error = "output verification failed: missing temp file"
+		res.Error = fmt.Sprintf("output verification failed: missing temp file: %v", err)
 		return res
 	}
 	newSize := tmpStat.Size()
@@ -426,9 +426,9 @@ func TestTranscodeFile(ctx context.Context, opts Options, srcPath, destPath stri
 
 	removeWithRetry(destPath)
 	_ = os.Chtimes(tmpPath, origModTime, origModTime)
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	if err := renameWithRetry(ctx, tmpPath, destPath); err != nil {
 		removeWithRetry(tmpPath)
-		res.Error = "failed to save test-converted file"
+		res.Error = fmt.Sprintf("failed to save test-converted file: %v", err)
 		return res
 	}
 	_ = os.Chtimes(destPath, origModTime, origModTime)
@@ -452,6 +452,51 @@ func TestTranscodeFile(ctx context.Context, opts Options, srcPath, destPath stri
 	res.VerificationPassed = len(notes) == 0
 	res.VerificationNotes = notes
 	return res
+}
+
+var (
+	renameFn   = os.Rename
+	retrySleep = func(ctx context.Context, d time.Duration) error {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			return nil
+		}
+	}
+)
+
+var renameRetryDelays = []time.Duration{
+	50 * time.Millisecond,
+	100 * time.Millisecond,
+	150 * time.Millisecond,
+	250 * time.Millisecond,
+	250 * time.Millisecond,
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	500 * time.Millisecond,
+	500 * time.Millisecond,
+	500 * time.Millisecond,
+	500 * time.Millisecond,
+	500 * time.Millisecond,
+}
+
+func renameWithRetry(ctx context.Context, src, dst string) error {
+	var err error
+	for attempt := 0; attempt <= len(renameRetryDelays); attempt++ {
+		if err = renameFn(src, dst); err == nil {
+			return nil
+		}
+		if attempt == len(renameRetryDelays) {
+			break
+		}
+		if sleepErr := retrySleep(ctx, renameRetryDelays[attempt]); sleepErr != nil {
+			return err
+		}
+	}
+	return err
 }
 
 func removeWithRetry(path string) {

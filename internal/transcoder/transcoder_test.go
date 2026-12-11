@@ -3,6 +3,7 @@ package transcoder
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -222,5 +223,78 @@ func TestTranscodeOutcomes(t *testing.T) {
 	afterBytes, afterFiles := store.LifetimeStats()
 	if afterBytes != beforeBytes || afterFiles != beforeFiles {
 		t.Fatalf("TestTranscodeFile must not mutate CacheStore lifetime stats")
+	}
+}
+
+func TestRenameWithRetry(t *testing.T) {
+	origRename := renameFn
+	origSleep := retrySleep
+	t.Cleanup(func() {
+		renameFn = origRename
+		retrySleep = origSleep
+	})
+	retrySleep = func(context.Context, time.Duration) error { return nil }
+
+	t.Run("succeeds after transient sharing violations", func(t *testing.T) {
+		attempts := 0
+		renameFn = func(src, dst string) error {
+			attempts++
+			if attempts < 4 {
+				return errors.New("The process cannot access the file because it is being used by another process.")
+			}
+			return nil
+		}
+		if err := renameWithRetry(context.Background(), "a.tmp", "a.mp4"); err != nil {
+			t.Fatalf("expected nil error after retries, got %v", err)
+		}
+		if attempts != 4 {
+			t.Fatalf("expected 4 attempts, got %d", attempts)
+		}
+	})
+
+	t.Run("returns underlying OS error after exhausting retries", func(t *testing.T) {
+		attempts := 0
+		wantErr := errors.New("Access is denied.")
+		renameFn = func(src, dst string) error {
+			attempts++
+			return wantErr
+		}
+		err := renameWithRetry(context.Background(), "a.tmp", "a.mp4")
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("expected %v, got %v", wantErr, err)
+		}
+		if attempts != len(renameRetryDelays)+1 {
+			t.Fatalf("expected %d attempts, got %d", len(renameRetryDelays)+1, attempts)
+		}
+	})
+}
+
+func TestTestTranscodeFileIncludesRenameError(t *testing.T) {
+	dir := t.TempDir()
+	ffBin, fpBin := buildMockTranscodeTools(t, dir)
+	clip := filepath.Join(dir, "locked.mp4")
+	if err := os.WriteFile(clip, bytes.Repeat([]byte("A"), 10000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origRename := renameFn
+	origSleep := retrySleep
+	t.Cleanup(func() {
+		renameFn = origRename
+		retrySleep = origSleep
+	})
+	retrySleep = func(context.Context, time.Duration) error { return nil }
+	renameFn = func(src, dst string) error {
+		return errors.New("The process cannot access the file because it is being used by another process.")
+	}
+
+	res := TestTranscodeFile(context.Background(), Options{
+		FFmpegPath: ffBin, FFprobePath: fpBin, Encoder: "libx265", Preset: presets.Balanced,
+	}, clip, "", nil)
+	if res.Completed {
+		t.Fatalf("expected failure when rename fails, got %+v", res)
+	}
+	if !strings.Contains(res.Error, "failed to save test-converted file:") || !strings.Contains(res.Error, "being used by another process") {
+		t.Fatalf("expected underlying OS error in res.Error, got %q", res.Error)
 	}
 }
